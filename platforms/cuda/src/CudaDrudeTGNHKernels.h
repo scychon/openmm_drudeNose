@@ -35,6 +35,7 @@
 #include "openmm/DrudeTGNHKernels.h"
 #include "CudaContext.h"
 #include "CudaArray.h"
+#include <memory>
 
 namespace OpenMM {
 
@@ -45,7 +46,7 @@ namespace OpenMM {
 class CudaIntegrateDrudeTGNHStepKernel : public IntegrateDrudeTGNHStepKernel {
 public:
     CudaIntegrateDrudeTGNHStepKernel(std::string name, const Platform& platform, CudaContext& cu) :
-            IntegrateDrudeTGNHStepKernel(name, platform), cu(cu), normalParticles(NULL), pairParticles(NULL), vscaleFactors(NULL), particleResId(NULL), particlesInResidues(NULL), residueMembers(NULL), comVelm(NULL), normVelm(NULL), kineticEnergies(NULL) {
+            IntegrateDrudeTGNHStepKernel(name, platform), cu(cu), normalParticles(NULL), pairParticles(NULL), vscaleFactors(NULL), particleResId(NULL), particlesInResidues(NULL), residueMembers(NULL), comVelm(NULL), normVelm(NULL), kineticEnergies(NULL), reorderDirty(std::make_shared<bool>(true)) {
     }
     ~CudaIntegrateDrudeTGNHStepKernel();
     /**
@@ -74,6 +75,7 @@ public:
 private:
     std::vector<double> propagateNHChain(ContextImpl& context, const DrudeTGNHIntegrator& integrator);
     void assignVscaleFactors();
+    void refreshAtomMapping();
     CudaContext& cu;
     double prevStepSize, drudekbT, drudeNkbT, realkbT, KESum;
     int drudeDof, numResidues, numParticles;
@@ -101,6 +103,8 @@ private:
     std::vector<double>    tempGroupNkbT;
     std::vector<double>    tempGroupVscaleFactors;
     std::vector<double>    vscaleFactorsVec;
+    std::shared_ptr<bool> reorderDirty;
+    std::vector<int> residueMembersVec, lastAtomOrder;
     CUfunction kernelVel, kernelPos, hardwallKernel, kernelKE, kernelKESum, kernelChain, kernelNormVel, kernelCOMVel;
 };
 

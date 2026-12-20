@@ -48,6 +48,17 @@
 using namespace OpenMM;
 using namespace std;
 
+namespace {
+// The context owns the listener, so share the flag rather than retaining
+// a pointer to the integrator kernel (which may be destroyed first).
+class TGNHReorderListener : public ComputeContext::ReorderListener {
+    std::shared_ptr<bool> dirty;
+public:
+    explicit TGNHReorderListener(std::shared_ptr<bool> flag) : dirty(flag) {}
+    void execute() override { *dirty = true; }
+};
+}
+
 
 CudaIntegrateDrudeTGNHStepKernel::~CudaIntegrateDrudeTGNHStepKernel() {
     if (normalParticles != NULL)
@@ -152,7 +163,6 @@ void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const Dr
     }
     // Store explicit molecule membership: particle indices need not be consecutive.
     // Each int2 holds the member count and offset into the flattened list.
-    vector<int> residueMembersVec;
     for (int i = 0; i < numResidues; i++) {
         particlesInResiduesVec[i] = make_int2((int) members[i].size(), (int) residueMembersVec.size());
         residueMembersVec.insert(residueMembersVec.end(), members[i].begin(), members[i].end());
@@ -181,18 +191,10 @@ void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const Dr
     }
 
         
-    if (normalParticleVec.size() > 0)
-        normalParticles->upload(normalParticleVec);
-    if (pairParticleVec.size() > 0)
-        pairParticles->upload(pairParticleVec);
-    if (particleResIdVec.size() > 0)
-        particleResId->upload(particleResIdVec);
-    if (particleTempGroupVec.size() > 0)
-        particleTempGroup->upload(particleTempGroupVec);
     if (particlesInResiduesVec.size() > 0)
         particlesInResidues->upload(particlesInResiduesVec);
-    if (residueMembersVec.size() > 0)
-        residueMembers->upload(residueMembersVec);
+    cu.addReorderListener(new TGNHReorderListener(reorderDirty));
+    refreshAtomMapping();
 
     // reduce real d.o.f by number of constraints, and 3 if CMMotion remove is true
     for (int i = 0; i < system.getNumConstraints(); i++) {
@@ -293,6 +295,48 @@ void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const Dr
     cout << "Cuda Modules are created\n" << flush;
 }
 
+void CudaIntegrateDrudeTGNHStepKernel::refreshAtomMapping() {
+    if (!*reorderDirty)
+        return;
+    const vector<int>& order = cu.getAtomIndex(); // GPU index -> System index
+    int numAtoms = cu.getNumAtoms();
+    if (lastAtomOrder.size() == (size_t) numAtoms &&
+            std::equal(lastAtomOrder.begin(), lastAtomOrder.end(), order.begin())) {
+        *reorderDirty = false;
+        return;
+    }
+
+    // Keep the original molecule and pair lists in System order.  Only the
+    // device arrays need to follow OpenMM's current GPU particle ordering.
+    vector<int> inverse(numAtoms), groups(numAtoms), residues(numAtoms);
+    vector<int> normal(normalParticleVec.size()), members(residueMembersVec.size());
+    vector<int2> pairs(pairParticleVec.size());
+    for (int i = 0; i < numAtoms; i++) {
+        inverse[order[i]] = i;
+        groups[i] = particleTempGroupVec[order[i]];
+        residues[i] = particleResIdVec[order[i]];
+    }
+    for (int i = 0; i < normal.size(); i++)
+        normal[i] = inverse[normalParticleVec[i]];
+    for (int i = 0; i < pairs.size(); i++)
+        pairs[i] = make_int2(inverse[pairParticleVec[i].x], inverse[pairParticleVec[i].y]);
+    for (int i = 0; i < members.size(); i++)
+        members[i] = inverse[residueMembersVec[i]];
+
+    if (!normal.empty())
+        normalParticles->upload(normal);
+    if (!pairs.empty())
+        pairParticles->upload(pairs);
+    if (!groups.empty()) {
+        particleTempGroup->upload(groups);
+        particleResId->upload(residues);
+    }
+    if (!members.empty())
+        residueMembers->upload(members);
+    lastAtomOrder.assign(order.begin(), order.begin()+numAtoms);
+    *reorderDirty = false;
+}
+
 void CudaIntegrateDrudeTGNHStepKernel::execute(ContextImpl& context, const DrudeTGNHIntegrator& integrator) {
     cu.setAsCurrent();
     CudaIntegrationUtilities& integration = cu.getIntegrationUtilities();
@@ -344,6 +388,12 @@ void CudaIntegrateDrudeTGNHStepKernel::execute(ContextImpl& context, const Drude
         hardwallscaleDrudePtr = &hardwallscaleDrudeFloat;
     }
 
+    // Reordering can invalidate both the force buffer and particle mappings.
+    // Refresh them before the first thermostat kernel reads particle indices.
+    if (*reorderDirty || cu.getAtomsWereReordered())
+        context.calcForcesAndEnergy(true, false);
+    refreshAtomMapping();
+
     // First half of velocity + thermostat integration.
     vscaleFactorsVec = propagateNHChain(context, integrator);
     vscaleFactors->upload(vscaleFactorsVec);
@@ -353,10 +403,6 @@ void CudaIntegrateDrudeTGNHStepKernel::execute(ContextImpl& context, const Drude
     //cout << "vscaleDrude at NHChain : " << vscaleDrude << "\n";
 
     //cout << "vscale : " << vscale << ", vscaleDrude : " << vscaleDrude << "\n";
-    if (cu.getAtomsWereReordered()) {
-        //cout << "#Atoms reordered ! recalculate Force ! \n" << flush;
-        context.calcForcesAndEnergy(true, false);
-    }
 
     bool updatePosDelta = false;
     void *updatePosDeltaPtr = &updatePosDelta;
@@ -390,6 +436,8 @@ void CudaIntegrateDrudeTGNHStepKernel::execute(ContextImpl& context, const Drude
 
     // Calculate the force from updated position
     context.calcForcesAndEnergy(true, false);
+    // Force evaluation can itself trigger a reorder.
+    refreshAtomMapping();
  
 
     // Call the second half of velocity integration kernel. (actual velocity update only)
