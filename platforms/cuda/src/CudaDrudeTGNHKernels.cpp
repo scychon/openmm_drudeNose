@@ -537,7 +537,10 @@ std::vector<double> CudaIntegrateDrudeTGNHStepKernel::propagateNHChain(ContextIm
     // Only the launched threads initialize kinetic energy buffer entries.
     // Reduce that range, not the full capacity of the allocated buffer.
     int blockSize = CudaContext::ThreadBlockSize;
-    int blocks = min(cu.getNumThreadBlocks(), (numAtoms+blockSize-1)/blockSize);
+    // The KE kernel loops independently over molecules, normal particles,
+    // and Drude pairs. Threads beyond the largest workload only write zeros.
+    int workSize = max(numResidues, max((int) normalParticleVec.size(), (int) pairParticleVec.size()));
+    int blocks = min(cu.getNumThreadBlocks(), (workSize+blockSize-1)/blockSize);
     int bufferSize = blocks*blockSize*(numTempGroups+2);
     void* argsKE[] = {&comVelm->getDevicePointer(), &cu.getVelm().getDevicePointer(),
             &particleResId->getDevicePointer(), &particleTempGroup->getDevicePointer(),
