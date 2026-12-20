@@ -213,25 +213,26 @@ extern "C" __global__ void sumNormalizedKineticEnergies(double* __restrict__ kin
             temp[WORK_GROUP_SIZE*i+tid] += kineticEnergyBuffer[index + i];
     }
     __syncthreads();
+    // Block-wide barriers must be reached by all threads, including
+    // those that do not contribute at the current reduction stage.
     if (tid < 32) {
         for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+32];
-        __syncthreads();
-        if (tid < 16) {
-            for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+16];
-        }
-        __syncthreads();
-        if (tid < 8) {
-            for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+8];
-        }
-        __syncthreads();
-        if (tid < 4) {
-            for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+4];
-        }
-        __syncthreads();
-        if (tid < 2) {
-            for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+2];
-        }
-        __syncthreads();
+    }
+    __syncthreads();
+    if (tid < 16) {
+        for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+16];
+    }
+    __syncthreads();
+    if (tid < 8) {
+        for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+8];
+    }
+    __syncthreads();
+    if (tid < 4) {
+        for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+4];
+    }
+    __syncthreads();
+    if (tid < 2) {
+        for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+2];
     }
     __syncthreads();
     if (tid == 0) {
