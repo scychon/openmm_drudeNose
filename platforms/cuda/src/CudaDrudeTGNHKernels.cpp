@@ -75,6 +75,10 @@ CudaIntegrateDrudeTGNHStepKernel::~CudaIntegrateDrudeTGNHStepKernel() {
 void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const DrudeTGNHIntegrator& integrator, const DrudeForce& force) {
     cu.getPlatformData().initializeContexts(system);
 
+    // Ensure that the CUDA context is current before uploading
+    // particle arrays, as required by newer OpenMM versions.
+    cu.setAsCurrent();
+
     KESum = 0.0;
     drudeDof = 0;
     drudekbT = BOLTZ * integrator.getDrudeTemperature();

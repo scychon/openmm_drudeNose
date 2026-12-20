@@ -20,6 +20,9 @@ SET(SHARED_TARGET ${OPENMMDRUDETGNHREFERENCE_LIBRARY_NAME})
 
 INCLUDE_DIRECTORIES(BEFORE "${OPENMM_DIR}/include" "${OPENMM_DIR}/include/openmm" "${OPENMM_DIR}/include/openmm/reference")
 
+# Prefer the plugin headers over copies from a previous installation.
+INCLUDE_DIRECTORIES(BEFORE "${CMAKE_SOURCE_DIR}/openmmapi/include" "${CMAKE_SOURCE_DIR}/serialization/include")
+
 # These are all the places to search for header files which are
 # to be part of the API.
 SET(API_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/internal")
@@ -58,4 +61,6 @@ SET_TARGET_PROPERTIES(${SHARED_TARGET} PROPERTIES
     LINK_FLAGS "${EXTRA_COMPILE_FLAGS}")
 
 INSTALL(TARGETS ${SHARED_TARGET} DESTINATION ${CMAKE_INSTALL_PREFIX}/lib/plugins)
-SUBDIRS (tests)
+IF(DRUDETGNH_BUILD_TESTS)
+    ADD_SUBDIRECTORY(tests)
+ENDIF()
