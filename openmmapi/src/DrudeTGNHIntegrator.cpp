@@ -185,7 +185,9 @@ void DrudeTGNHIntegrator::step(int steps) {
     for (int i = 0; i < steps; ++i) {
         if (context->updateContextState())
             context->calcForcesAndEnergy(true, false);
-        else if (context->getLastForceGroups() >= 0)
+        // All force groups have mask -1. A partial mask can also be negative
+        // when group 31 is included.
+        else if (context->getLastForceGroups() != -1)
             context->calcForcesAndEnergy(true, false);
 
         kernel.getAs<IntegrateDrudeTGNHStepKernel>().execute(*context, *this);
