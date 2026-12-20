@@ -80,7 +80,8 @@ extern "C" __global__ void sumDrudeKineticEnergies(mixed* __restrict__ normalKE,
  */
 
 extern "C" __global__ void calcCOMVelocities(const mixed4* __restrict__ velm,
-        const int2* __restrict__ particlesInResidues, mixed4* __restrict__ comVelm, bool useCOMTempGroup) {
+        const int2* __restrict__ particlesInResidues, const int* __restrict__ residueMembers,
+        mixed4* __restrict__ comVelm, bool useCOMTempGroup) {
 
     // Get COM velocities
     for (int i = blockIdx.x*blockDim.x+threadIdx.x; i < NUM_RESIDUES; i += blockDim.x*gridDim.x) {
@@ -88,7 +89,7 @@ extern "C" __global__ void calcCOMVelocities(const mixed4* __restrict__ velm,
         if (useCOMTempGroup) {
         mixed comMass = 0.0;
         for (int j = 0; j < particlesInResidues[i].x; j++) {
-            int index = particlesInResidues[i].y + j;
+            int index = residueMembers[particlesInResidues[i].y + j];
             mixed4 velocity = velm[index];
             if (velocity.w != 0) {
                 mixed mass = RECIP(velocity.w);
@@ -113,30 +114,19 @@ extern "C" __global__ void calcCOMVelocities(const mixed4* __restrict__ velm,
 }
 
 /**
- * Calculate the center of mass velocities of each residues and get relative velocities of each particles
+ * Calculate a particle's velocity relative to the molecular COM.
+ * Keep the subtraction in mixed precision, as in the original normalization kernel.
  */
-
-extern "C" __global__ void normalizeVelocities(const mixed4* __restrict__ velm, const int* __restrict__ particleResId,
-        const mixed4* __restrict__ comVelm, mixed4* __restrict__ normVelm) {
-
-    // Get Normalized velocities
-    for (int i = blockIdx.x*blockDim.x+threadIdx.x; i < NUM_ATOMS; i += blockDim.x*gridDim.x) {
-        normVelm[i] = make_mixed4(0,0,0,0);
-        int resid = particleResId[i];
-        normVelm[i].x = velm[i].x - comVelm[resid].x;
-        normVelm[i].y = velm[i].y - comVelm[resid].y;
-        normVelm[i].z = velm[i].z - comVelm[resid].z;
-        normVelm[i].w = velm[i].w;
-        //if (i==0)
-        //    printf("Particle : %d, Norm Velocity : %f, velocity : %f, comVel : %f, mass : %f  \n", i,normVelm[i].x, velm[i].x, comVelm[resid].x, RECIP(normVelm[i].w));
-    }
+__device__ inline mixed4 normalizeVelocity(mixed4 velocity, mixed4 comVelocity) {
+    return make_mixed4(velocity.x-comVelocity.x, velocity.y-comVelocity.y,
+            velocity.z-comVelocity.z, velocity.w);
 }
 /**
  * Calculate the kinetic energies of each degree of freedom.
  */
 
 extern "C" __global__ void computeNormalizedKineticEnergies(const mixed4* __restrict__ comVelm,
-        const mixed4* __restrict__ normVelm, const int* __restrict__ particleTempGroup,
+        const mixed4* __restrict__ velm, const int* __restrict__ particleResId, const int* __restrict__ particleTempGroup,
         const int* __restrict__ normalParticles, const int2* __restrict__ pairParticles,
         double* __restrict__ kineticEnergyBuffer) {
 
@@ -160,7 +150,7 @@ extern "C" __global__ void computeNormalizedKineticEnergies(const mixed4* __rest
     // Add kinetic energy of ordinary particles.
     for (int i = blockIdx.x*blockDim.x+threadIdx.x; i < NUM_NORMAL_PARTICLES; i += blockDim.x*gridDim.x) {
         int index = normalParticles[i];
-        mixed4 velocity = normVelm[index];
+        mixed4 velocity = normalizeVelocity(velm[index], comVelm[particleResId[index]]);
         if (velocity.w != 0) {
             kineticEnergyBuffer[tid*(NUM_TEMP_GROUPS+2)+particleTempGroup[index]] += (velocity.x*velocity.x + velocity.y*velocity.y + velocity.z*velocity.z)/velocity.w;
         //    realKE[particleTempGroup[index]] += (velocity.x*velocity.x + velocity.y*velocity.y + velocity.z*velocity.z)/velocity.w;
@@ -170,8 +160,8 @@ extern "C" __global__ void computeNormalizedKineticEnergies(const mixed4* __rest
     // Add kinetic energy of Drude particle pairs.
     for (int i = blockIdx.x*blockDim.x+threadIdx.x; i < NUM_PAIRS; i += blockDim.x*gridDim.x) {
         int2 particles = pairParticles[i];
-        mixed4 velocity1 = normVelm[particles.x];
-        mixed4 velocity2 = normVelm[particles.y];
+        mixed4 velocity1 = normalizeVelocity(velm[particles.x], comVelm[particleResId[particles.x]]);
+        mixed4 velocity2 = normalizeVelocity(velm[particles.y], comVelm[particleResId[particles.y]]);
         mixed mass1 = RECIP(velocity1.w);
         mixed mass2 = RECIP(velocity2.w);
         mixed invTotalMass = RECIP(mass1+mass2);
@@ -213,25 +203,26 @@ extern "C" __global__ void sumNormalizedKineticEnergies(double* __restrict__ kin
             temp[WORK_GROUP_SIZE*i+tid] += kineticEnergyBuffer[index + i];
     }
     __syncthreads();
+    // Block-wide barriers must be reached by all threads, including
+    // those that do not contribute at the current reduction stage.
     if (tid < 32) {
         for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+32];
-        __syncthreads();
-        if (tid < 16) {
-            for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+16];
-        }
-        __syncthreads();
-        if (tid < 8) {
-            for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+8];
-        }
-        __syncthreads();
-        if (tid < 4) {
-            for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+4];
-        }
-        __syncthreads();
-        if (tid < 2) {
-            for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+2];
-        }
-        __syncthreads();
+    }
+    __syncthreads();
+    if (tid < 16) {
+        for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+16];
+    }
+    __syncthreads();
+    if (tid < 8) {
+        for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+8];
+    }
+    __syncthreads();
+    if (tid < 4) {
+        for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+4];
+    }
+    __syncthreads();
+    if (tid < 2) {
+        for (unsigned int i=0; i < NUM_TEMP_GROUPS+2; i+=1) temp[WORK_GROUP_SIZE*i+tid] += temp[WORK_GROUP_SIZE*i+tid+2];
     }
     __syncthreads();
     if (tid == 0) {
@@ -246,8 +237,9 @@ extern "C" __global__ void sumNormalizedKineticEnergies(double* __restrict__ kin
  * Perform the velocity update of TGNH Chain integration.
  */
 
-extern "C" __global__ void integrateDrudeTGNHChain(mixed4* __restrict__ velm, const mixed4* __restrict__ normVelm,
-        const int* __restrict__ normalParticles, const int2* __restrict__ pairParticles, const int* __restrict__ particleTempGroup, const mixed* __restrict__ vscaleFactors) {
+// Scaling factors are uploaded as doubles, including in single precision.
+extern "C" __global__ void integrateDrudeTGNHChain(mixed4* __restrict__ velm, const mixed4* __restrict__ comVelm,
+        const int* __restrict__ particleResId, const int* __restrict__ normalParticles, const int2* __restrict__ pairParticles, const int* __restrict__ particleTempGroup, const double* __restrict__ vscaleFactors) {
 
     mixed vscaleCOM = vscaleFactors[NUM_TEMP_GROUPS];
     mixed vscaleDrude = vscaleFactors[NUM_TEMP_GROUPS+1];
@@ -255,7 +247,7 @@ extern "C" __global__ void integrateDrudeTGNHChain(mixed4* __restrict__ velm, co
     for (int i = blockIdx.x*blockDim.x+threadIdx.x; i < NUM_NORMAL_PARTICLES; i += blockDim.x*gridDim.x) {
         int index = normalParticles[i];
         mixed4 velocity = velm[index];
-        mixed4 velRel = normVelm[index];
+        mixed4 velRel = normalizeVelocity(velocity, comVelm[particleResId[index]]);
         mixed vscale = vscaleFactors[particleTempGroup[index]];
         if (velocity.w != 0) {
             velocity.x = vscale*velRel.x + vscaleCOM*(velocity.x-velRel.x);
@@ -272,8 +264,10 @@ extern "C" __global__ void integrateDrudeTGNHChain(mixed4* __restrict__ velm, co
         mixed vscaleCM = vscaleFactors[particleTempGroup[particles.x]];
         mixed4 velocity1 = velm[particles.x];
         mixed4 velocity2 = velm[particles.y];
-        mixed4 velRel1 = normVelm[particles.x];
-        mixed4 velRel2 = normVelm[particles.y];
+        mixed4 velRel1 = normalizeVelocity(velocity1, comVelm[particleResId[particles.x]]);
+        mixed4 velRel2 = normalizeVelocity(velocity2, comVelm[particleResId[particles.y]]);
+        // Preserve the original subtraction/reconstruction order rather than
+        // replacing these expressions with the stored COM velocities.
         mixed4 velCOM1 = velocity1 - velRel1;
         mixed4 velCOM2 = velocity2 - velRel2;
         mixed mass1 = RECIP(velocity1.w);

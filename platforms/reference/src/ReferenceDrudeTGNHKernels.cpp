@@ -370,7 +370,7 @@ void ReferenceIntegrateDrudeTGNHStepKernel::execute(ContextImpl& context, const 
    // cout << force[pairParticles[0].first];
    // cout << "\n Debug: After applying hard-wall constraints; first vel element : \n";
    // cout << vel[pairParticles[0].first];
-    ReferenceVirtualSites::computePositions(context.getSystem(), pos);
+    context.computeVirtualSites();
     //cout << "\n Debug: After virtualsites::computePositions; first force element : \n";
     ////force = extractForces(context);
     //cout << force[pairParticles[0].first];

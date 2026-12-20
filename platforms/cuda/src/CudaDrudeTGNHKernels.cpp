@@ -48,6 +48,17 @@
 using namespace OpenMM;
 using namespace std;
 
+namespace {
+// The context owns the listener, so share the flag rather than retaining
+// a pointer to the integrator kernel (which may be destroyed first).
+class TGNHReorderListener : public ComputeContext::ReorderListener {
+    std::shared_ptr<bool> dirty;
+public:
+    explicit TGNHReorderListener(std::shared_ptr<bool> flag) : dirty(flag) {}
+    void execute() override { *dirty = true; }
+};
+}
+
 
 CudaIntegrateDrudeTGNHStepKernel::~CudaIntegrateDrudeTGNHStepKernel() {
     if (normalParticles != NULL)
@@ -62,10 +73,10 @@ CudaIntegrateDrudeTGNHStepKernel::~CudaIntegrateDrudeTGNHStepKernel() {
         delete particleTempGroup;
     if (particlesInResidues != NULL)
         delete particlesInResidues;
+    if (residueMembers != NULL)
+        delete residueMembers;
     if (comVelm != NULL)
         delete comVelm;
-    if (normVelm != NULL)
-        delete normVelm;
     if (kineticEnergyBuffer != NULL)
         delete kineticEnergyBuffer;
     if (kineticEnergies != NULL)
@@ -74,6 +85,10 @@ CudaIntegrateDrudeTGNHStepKernel::~CudaIntegrateDrudeTGNHStepKernel() {
 
 void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const DrudeTGNHIntegrator& integrator, const DrudeForce& force) {
     cu.getPlatformData().initializeContexts(system);
+
+    // Ensure that the CUDA context is current before uploading
+    // particle arrays, as required by newer OpenMM versions.
+    cu.setAsCurrent();
 
     KESum = 0.0;
     drudeDof = 0;
@@ -109,7 +124,7 @@ void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const Dr
     // Identify particle pairs and ordinary particles.
     
     set<int> particles;
-    int prevResId = -1;
+    vector<vector<int> > members(numResidues);
 
     for (int i = 0; i < system.getNumParticles(); i++) {
         int tg;
@@ -118,11 +133,7 @@ void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const Dr
         particleTempGroupVec.push_back(tg);
         int resid = integrator.getParticleResId(i);
         particleResIdVec.push_back(resid);
-        particlesInResiduesVec[resid].x += 1;
-        if (prevResId != resid) {
-            particlesInResiduesVec[resid].y = i;
-            prevResId = resid;
-        }
+        members[resid].push_back(i);
         double mass = system.getParticleMass(i);
         double resInvMass = integrator.getResInvMass(resid);
         if (mass != 0.0) {
@@ -138,6 +149,9 @@ void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const Dr
         double charge, polarizability, aniso12, aniso34;
         double m, m1;
         force.getParticleParameters(i, p, p1, p2, p3, p4, charge, polarizability, aniso12, aniso34);
+        // Velocity updates are performed in place, so pairs must not overlap.
+        if (!particles.count(p) || !particles.count(p1) || p == p1)
+            throw OpenMMException("TGNH requires disjoint Drude pairs");
         particles.erase(p);
         particles.erase(p1);
         integrator.getParticleTempGroup(p, tg);
@@ -148,39 +162,37 @@ void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const Dr
         tempGroupDof[tg] -= 3;
         drudeDof += 3;
     }
+    // Store explicit molecule membership: particle indices need not be consecutive.
+    // Each int2 holds the member count and offset into the flattened list.
+    for (int i = 0; i < numResidues; i++) {
+        particlesInResiduesVec[i] = make_int2((int) members[i].size(), (int) residueMembersVec.size());
+        residueMembersVec.insert(residueMembersVec.end(), members[i].begin(), members[i].end());
+    }
     normalParticleVec.insert(normalParticleVec.begin(), particles.begin(), particles.end());
     normalParticles = CudaArray::create<int>(cu, max((int) normalParticleVec.size(), 1), "drudeNormalParticles");
     pairParticles = CudaArray::create<int2>(cu, max((int) pairParticleVec.size(), 1), "drudePairParticles");
     particleResId = CudaArray::create<int>(cu, max((int) particleResIdVec.size(), 1), "drudeParticleResId");
     particleTempGroup = CudaArray::create<int>(cu, max((int) particleTempGroupVec.size(), 1), "drudeParticleTempGroups");
     particlesInResidues = CudaArray::create<int2>(cu, max((int) particlesInResiduesVec.size(), 1), "drudeParticlesInResidues");
+    residueMembers = CudaArray::create<int>(cu, max((int) residueMembersVec.size(), 1), "drudeResidueMembers");
     kineticEnergyBuffer = CudaArray::create<double>(cu, cu.getNumThreadBlocks()*CudaContext::ThreadBlockSize*(numTempGroups+2), "drudeKineticEnergyBuffer");
     cout << "numTrheadBlocks : " << cu.getNumThreadBlocks() << " ThreadBlockSize : " << CudaContext::ThreadBlockSize;
     cout << "Multiplied to : " << cu.getNumThreadBlocks()*CudaContext::ThreadBlockSize*(numTempGroups+2) << "numthreads \n";
     kineticEnergies = CudaArray::create<double>(cu, numTempGroups+2, "kineticEnergies");
     vscaleFactors = CudaArray::create<double>(cu, max((int) vscaleFactorsVec.size(), 1), "drudeScaleFactors");
 
-    int numAtoms = cu.getNumAtoms();
     if (cu.getUseDoublePrecision() || cu.getUseMixedPrecision()) {
         comVelm = CudaArray::create<double4>(cu, max(numResidues, 1), "drudeComVelm");
-        normVelm = CudaArray::create<double4>(cu, max(numAtoms, 1), "drudeNormVelm");
     }
     else {
         comVelm = CudaArray::create<float4>(cu, max(numResidues, 1), "drudeComVelm");
-        normVelm = CudaArray::create<float4>(cu, max(numAtoms, 1), "drudeNormVelm");
     }
 
         
-    if (normalParticleVec.size() > 0)
-        normalParticles->upload(normalParticleVec);
-    if (pairParticleVec.size() > 0)
-        pairParticles->upload(pairParticleVec);
-    if (particleResIdVec.size() > 0)
-        particleResId->upload(particleResIdVec);
-    if (particleTempGroupVec.size() > 0)
-        particleTempGroup->upload(particleTempGroupVec);
     if (particlesInResiduesVec.size() > 0)
         particlesInResidues->upload(particlesInResiduesVec);
+    cu.addReorderListener(new TGNHReorderListener(reorderDirty));
+    refreshAtomMapping();
 
     // reduce real d.o.f by number of constraints, and 3 if CMMotion remove is true
     for (int i = 0; i < system.getNumConstraints(); i++) {
@@ -272,13 +284,54 @@ void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const Dr
     kernelKE = cu.getKernel(module, "computeNormalizedKineticEnergies");
     kernelKESum = cu.getKernel(module, "sumNormalizedKineticEnergies");
     kernelCOMVel = cu.getKernel(module, "calcCOMVelocities");
-    kernelNormVel = cu.getKernel(module, "normalizeVelocities");
     kernelChain = cu.getKernel(module, "integrateDrudeTGNHChain");
     kernelVel = cu.getKernel(module, "integrateDrudeTGNHVelocities");
     kernelPos = cu.getKernel(module, "integrateDrudeTGNHPositions");
     hardwallKernel = cu.getKernel(module, "applyHardWallConstraints");
     prevStepSize = -1.0;
     cout << "Cuda Modules are created\n" << flush;
+}
+
+void CudaIntegrateDrudeTGNHStepKernel::refreshAtomMapping() {
+    if (!*reorderDirty)
+        return;
+    const vector<int>& order = cu.getAtomIndex(); // GPU index -> System index
+    int numAtoms = cu.getNumAtoms();
+    if (lastAtomOrder.size() == (size_t) numAtoms &&
+            std::equal(lastAtomOrder.begin(), lastAtomOrder.end(), order.begin())) {
+        *reorderDirty = false;
+        return;
+    }
+
+    // Keep the original molecule and pair lists in System order.  Only the
+    // device arrays need to follow OpenMM's current GPU particle ordering.
+    vector<int> inverse(numAtoms), groups(numAtoms), residues(numAtoms);
+    vector<int> normal(normalParticleVec.size()), members(residueMembersVec.size());
+    vector<int2> pairs(pairParticleVec.size());
+    for (int i = 0; i < numAtoms; i++) {
+        inverse[order[i]] = i;
+        groups[i] = particleTempGroupVec[order[i]];
+        residues[i] = particleResIdVec[order[i]];
+    }
+    for (int i = 0; i < normal.size(); i++)
+        normal[i] = inverse[normalParticleVec[i]];
+    for (int i = 0; i < pairs.size(); i++)
+        pairs[i] = make_int2(inverse[pairParticleVec[i].x], inverse[pairParticleVec[i].y]);
+    for (int i = 0; i < members.size(); i++)
+        members[i] = inverse[residueMembersVec[i]];
+
+    if (!normal.empty())
+        normalParticles->upload(normal);
+    if (!pairs.empty())
+        pairParticles->upload(pairs);
+    if (!groups.empty()) {
+        particleTempGroup->upload(groups);
+        particleResId->upload(residues);
+    }
+    if (!members.empty())
+        residueMembers->upload(members);
+    lastAtomOrder.assign(order.begin(), order.begin()+numAtoms);
+    *reorderDirty = false;
 }
 
 void CudaIntegrateDrudeTGNHStepKernel::execute(ContextImpl& context, const DrudeTGNHIntegrator& integrator) {
@@ -332,6 +385,12 @@ void CudaIntegrateDrudeTGNHStepKernel::execute(ContextImpl& context, const Drude
         hardwallscaleDrudePtr = &hardwallscaleDrudeFloat;
     }
 
+    // Reordering can invalidate both the force buffer and particle mappings.
+    // Refresh them before the first thermostat kernel reads particle indices.
+    if (*reorderDirty || cu.getAtomsWereReordered())
+        context.calcForcesAndEnergy(true, false);
+    refreshAtomMapping();
+
     // First half of velocity + thermostat integration.
     vscaleFactorsVec = propagateNHChain(context, integrator);
     vscaleFactors->upload(vscaleFactorsVec);
@@ -341,15 +400,11 @@ void CudaIntegrateDrudeTGNHStepKernel::execute(ContextImpl& context, const Drude
     //cout << "vscaleDrude at NHChain : " << vscaleDrude << "\n";
 
     //cout << "vscale : " << vscale << ", vscaleDrude : " << vscaleDrude << "\n";
-    if (cu.getAtomsWereReordered()) {
-        //cout << "#Atoms reordered ! recalculate Force ! \n" << flush;
-        context.calcForcesAndEnergy(true, false);
-    }
 
     bool updatePosDelta = false;
     void *updatePosDeltaPtr = &updatePosDelta;
-    void* argsChain[] = {&cu.getVelm().getDevicePointer(), &normVelm->getDevicePointer(),
-            &normalParticles->getDevicePointer(), &pairParticles->getDevicePointer(), &particleTempGroup->getDevicePointer(), &vscaleFactors->getDevicePointer()};
+    void* argsChain[] = {&cu.getVelm().getDevicePointer(), &comVelm->getDevicePointer(),
+            &particleResId->getDevicePointer(), &normalParticles->getDevicePointer(), &pairParticles->getDevicePointer(), &particleTempGroup->getDevicePointer(), &vscaleFactors->getDevicePointer()};
     cu.executeKernel(kernelChain, argsChain, numAtoms);
 
     // Call the first half of velocity integration kernel. (both thermostat and actual velocity update)
@@ -378,6 +433,8 @@ void CudaIntegrateDrudeTGNHStepKernel::execute(ContextImpl& context, const Drude
 
     // Calculate the force from updated position
     context.calcForcesAndEnergy(true, false);
+    // Force evaluation can itself trigger a reorder.
+    refreshAtomMapping();
  
 
     // Call the second half of velocity integration kernel. (actual velocity update only)
@@ -469,20 +526,26 @@ std::vector<double> CudaIntegrateDrudeTGNHStepKernel::propagateNHChain(ContextIm
     bool useCOMGroup = integrator.getUseCOMTempGroup();
     void *useCOMTempGroupPtr = &useCOMGroup;
     void* argsCOMVel[] = {&cu.getVelm().getDevicePointer(),
-            &particlesInResidues->getDevicePointer(), &comVelm->getDevicePointer(),useCOMTempGroupPtr};
+            &particlesInResidues->getDevicePointer(), &residueMembers->getDevicePointer(),
+            &comVelm->getDevicePointer(),useCOMTempGroupPtr};
 
     cu.executeKernel(kernelCOMVel, argsCOMVel, numResidues);
 
-    void* argsNormVel[] = {&cu.getVelm().getDevicePointer(), &particleResId->getDevicePointer(),
-            &comVelm->getDevicePointer(), &normVelm->getDevicePointer()};
-
-    cu.executeKernel(kernelNormVel, argsNormVel, numAtoms);
-
+    // Calculate relative velocities in the KE and scaling kernels instead of
+    // writing and rereading a separate normalized velocity array.
     // Run kinetic energy calculations in the CUDA kernel
-    int bufferSize = kineticEnergyBuffer->getSize();
-    void* argsKE[] = {&comVelm->getDevicePointer(),&normVelm->getDevicePointer(), &particleTempGroup->getDevicePointer(),
+    // Only the launched threads initialize kinetic energy buffer entries.
+    // Reduce that range, not the full capacity of the allocated buffer.
+    int blockSize = CudaContext::ThreadBlockSize;
+    // The KE kernel loops independently over molecules, normal particles,
+    // and Drude pairs. Threads beyond the largest workload only write zeros.
+    int workSize = max(numResidues, max((int) normalParticleVec.size(), (int) pairParticleVec.size()));
+    int blocks = min(cu.getNumThreadBlocks(), (workSize+blockSize-1)/blockSize);
+    int bufferSize = blocks*blockSize*(numTempGroups+2);
+    void* argsKE[] = {&comVelm->getDevicePointer(), &cu.getVelm().getDevicePointer(),
+            &particleResId->getDevicePointer(), &particleTempGroup->getDevicePointer(),
             &normalParticles->getDevicePointer(), &pairParticles->getDevicePointer(), &kineticEnergyBuffer->getDevicePointer()};
-    cu.executeKernel(kernelKE, argsKE, numAtoms);
+    cu.executeKernel(kernelKE, argsKE, blocks*blockSize, blockSize);
 
     void* argsKESum[] = {&kineticEnergyBuffer->getDevicePointer(), &kineticEnergies->getDevicePointer(),&bufferSize};
     cu.executeKernel(kernelKESum, argsKESum, cu.ThreadBlockSize, cu.ThreadBlockSize, cu.ThreadBlockSize* kineticEnergyBuffer->getElementSize());
@@ -498,6 +561,7 @@ std::vector<double> CudaIntegrateDrudeTGNHStepKernel::propagateNHChain(ContextIm
 
 //    vector<double4> comVelmVec(numResidues);
 //    comVelm->download(comVelmVec);
+//    // Historical diagnostic: requires the pre-fusion normalized velocity buffer.
 //    vector<double4> normVelmVec(numAtoms);
 //    normVelm->download(normVelmVec);
 //    for (int i = 0; i < numResidues; i++) {
@@ -652,8 +716,10 @@ std::vector<double> CudaIntegrateDrudeTGNHStepKernel::propagateNHChain(ContextIm
 }
 
 double CudaIntegrateDrudeTGNHStepKernel::computeKineticEnergy(ContextImpl& context, const DrudeTGNHIntegrator& integrator, bool isKESumValid) {
-    if (! isKESumValid)
-        KESum = cu.getIntegrationUtilities().computeKineticEnergy(0);
+    // The cached thermostat kinetic energy precedes the final velocity scaling.
+    // Report the kinetic energy of the current full-step velocities instead.
+    cu.setAsCurrent();
+    KESum = cu.getIntegrationUtilities().computeKineticEnergy(0);
 
     return KESum;  
     //return cu.getIntegrationUtilities().computeKineticEnergy(0);

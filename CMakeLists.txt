@@ -10,7 +10,10 @@
 #   libOpenMMDrudeTGNH.so
 #----------------------------------------------------
 
-CMAKE_MINIMUM_REQUIRED(VERSION 2.8)
+CMAKE_MINIMUM_REQUIRED(VERSION 3.19)
+PROJECT(DrudeTGNH LANGUAGES CXX)
+SET(CMAKE_CXX_STANDARD 17)
+SET(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 # We need to know where OpenMM is installed so we can access the headers and libraries.
 SET(OPENMM_DIR "/usr/local/openmm" CACHE PATH "Where OpenMM is installed")
@@ -18,6 +21,8 @@ SET(OPENMM_INCLUDE_DIR "${OPENMM_DIR}/include/openmm/reference")
 INCLUDE_DIRECTORIES("${OPENMM_DIR}/include")
 #INCLUDE_DIRECTORIES("${OPENMM_DIR}/include" "${OPENMM_DIR}/include/openmm" "${OPENMM_DIR}/include/openmm/reference")
 LINK_DIRECTORIES("${OPENMM_DIR}/lib" "${OPENMM_DIR}/lib/plugins")
+# Resolve the matching OpenMM libraries when using a non-system prefix.
+SET(CMAKE_INSTALL_RPATH "${OPENMM_DIR}/lib;${OPENMM_DIR}/lib/plugins;${CMAKE_INSTALL_PREFIX}/lib")
 
 #FOREACH(subdir ${OPENMM_INCLUDE_DIR})
 #    INCLUDE_DIRECTORIES(BEFORE ${OPENMM_INCLUDE_DIR}/${subdir})
@@ -87,12 +92,18 @@ INSTALL (FILES ${API_ONLY_INCLUDE_FILES_INTERNAL} DESTINATION include/internal)
 
 # Enable testing
 
-ENABLE_TESTING()
-ADD_SUBDIRECTORY(serialization/tests)
+OPTION(DRUDETGNH_BUILD_TESTS "Build the plugin C++ tests" OFF)
+IF(DRUDETGNH_BUILD_TESTS)
+    ENABLE_TESTING()
+    ADD_SUBDIRECTORY(serialization/tests)
+ENDIF()
 
 # Build the implementations for different platforms
 
-ADD_SUBDIRECTORY(platforms/reference)
+OPTION(DRUDETGNH_BUILD_REFERENCE_LIB "Build implementation for Reference" ON)
+IF(DRUDETGNH_BUILD_REFERENCE_LIB)
+    ADD_SUBDIRECTORY(platforms/reference)
+ENDIF()
 
 SET(CMAKE_MODULE_PATH ${CMAKE_MODULE_PATH} "${CMAKE_SOURCE_DIR}")
 FIND_PACKAGE(OpenCL QUIET)
@@ -101,17 +112,18 @@ IF(OPENCL_FOUND)
 ELSE(OPENCL_FOUND)
     SET(DRUDETGNH_BUILD_OPENCL_LIB OFF CACHE BOOL "Build implementation for OpenCL")
 ENDIF(OPENCL_FOUND)
-IF(DRUDETGNH_BUILD_OPENCL_LIB)
+IF(DRUDETGNH_BUILD_OPENCL_LIB AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/platforms/opencl/CMakeLists.txt")
     ADD_SUBDIRECTORY(platforms/opencl)
-ENDIF(DRUDETGNH_BUILD_OPENCL_LIB)
+ENDIF()
 
-FIND_PACKAGE(CUDA QUIET)
-IF(CUDA_FOUND)
+FIND_PACKAGE(CUDAToolkit QUIET)
+IF(CUDAToolkit_FOUND)
     SET(DRUDETGNH_BUILD_CUDA_LIB ON CACHE BOOL "Build implementation for CUDA")
-ELSE(CUDA_FOUND)
+ELSE(CUDAToolkit_FOUND)
     SET(DRUDETGNH_BUILD_CUDA_LIB OFF CACHE BOOL "Build implementation for CUDA")
-ENDIF(CUDA_FOUND)
+ENDIF(CUDAToolkit_FOUND)
 IF(DRUDETGNH_BUILD_CUDA_LIB)
+    FIND_PACKAGE(CUDAToolkit REQUIRED)
     ADD_SUBDIRECTORY(platforms/cuda)
 ENDIF(DRUDETGNH_BUILD_CUDA_LIB)
 

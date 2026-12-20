@@ -1,5 +1,4 @@
-from distutils.core import setup
-from distutils.extension import Extension
+from setuptools import setup, Extension
 import os
 import sys
 import platform
@@ -9,12 +8,12 @@ drudetgnhplugin_header_dir = '@DRUDETGNHPLUGIN_HEADER_DIR@'
 drudetgnhplugin_library_dir = '@DRUDETGNHPLUGIN_LIBRARY_DIR@'
 
 # setup extra compile and link arguments on Mac
-extra_compile_args = []
+extra_compile_args = [] if platform.system() == "Windows" else ['-std=c++17']
 extra_link_args = []
 
 if platform.system() == 'Darwin':
-    extra_compile_args += ['-std=c++11', '-mmacosx-version-min=10.7']
-    extra_link_args += ['-std=c++11', '-mmacosx-version-min=10.7', '-Wl', '-rpath', openmm_dir+'/lib']
+    extra_compile_args += ['-mmacosx-version-min=10.7']
+    extra_link_args += ['-mmacosx-version-min=10.7', '-Wl', '-rpath', openmm_dir+'/lib']
 
 extension = Extension(name='_drudetgnhplugin',
                       sources=['DrudeTGNHPluginWrapper.cpp'],
