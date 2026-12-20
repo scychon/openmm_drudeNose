@@ -56,6 +56,18 @@ context.setPositions([
 
 context.setVelocitiesToTemperature(300, 12345)
 
+# The original scaling-buffer bug caused near-total loss of kinetic energy.
+# Use a broad lower bound rather than requiring a particular trajectory.
+masses = np.array([
+    system.getParticleMass(i).value_in_unit(unit.dalton)
+    for i in range(system.getNumParticles())
+])
+initial_vel = context.getState(getVelocities=True).getVelocities(
+    asNumpy=True
+).value_in_unit(unit.nanometer / unit.picosecond)
+initial_ke = 0.5 * np.sum(masses[:, None] * initial_vel**2)
+assert np.isfinite(initial_ke) and initial_ke > 0
+
 print("Starting integration...", flush=True)
 
 for step in range(10):
@@ -69,9 +81,17 @@ for step in range(10):
 
     pe = state.getPotentialEnergy()
     ke = state.getKineticEnergy()
+    assert np.isfinite(pe.value_in_unit(unit.kilojoule_per_mole))
+    assert np.isfinite(ke.value_in_unit(unit.kilojoule_per_mole))
 
     pos = state.getPositions(asNumpy=True)
     vel = state.getVelocities(asNumpy=True)
+    velocities = vel.value_in_unit(unit.nanometer / unit.picosecond)
+    direct_ke = 0.5 * np.sum(masses[:, None] * velocities**2)
+    assert direct_ke > 0.01 * initial_ke, (
+        f"Unexpected kinetic energy collapse at step {(step+1)*10}: "
+        f"{direct_ke} kJ/mol (initial: {initial_ke} kJ/mol)"
+    )
 
     assert np.isfinite(
         pos.value_in_unit(unit.nanometer)
@@ -89,17 +109,4 @@ for step in range(10):
         flush=True
     )
 
-print("\nLoaded TGNH libraries:")
-
-with open("/proc/self/maps") as f:
-    paths = {
-        line.split()[-1]
-        for line in f
-        if "DrudeTGNH" in line
-        or "_drudetgnhplugin" in line
-    }
-
-for path in sorted(paths):
-    print(path)
-
-print("\nCUDA smoke test PASSED")
+print("PASS: single-precision velocity scaling")

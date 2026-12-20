@@ -123,6 +123,7 @@ def run(order):
 
         assert np.isfinite(pos).all()
         assert np.isfinite(vel).all()
+        assert np.isfinite([pe, ke]).all()
 
         results[step] = (pos.copy(), vel.copy(), pe, ke)
         previous = step
@@ -149,3 +150,12 @@ for step in contiguous:
         f"{abs(a[3]-b[3]):13.6e}",
         flush=True
     )
+
+    np.testing.assert_allclose(a[0], b[0], rtol=0, atol=1e-10,
+                               err_msg=f"Position mismatch at step {step}")
+    np.testing.assert_allclose(a[1], b[1], rtol=0, atol=1e-10,
+                               err_msg=f"Velocity mismatch at step {step}")
+    np.testing.assert_allclose(a[2:], b[2:], rtol=0, atol=1e-10,
+                               err_msg=f"Energy mismatch at step {step}")
+
+print("PASS: particle ordering invariance")

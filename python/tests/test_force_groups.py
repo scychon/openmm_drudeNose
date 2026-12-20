@@ -1,5 +1,5 @@
 """Test that force/energy queries do not change the next TgNH step.
-Run in the isolated omm861_pr_test environment on a CUDA node.
+Run with the installed TgNH plugin on a CUDA-capable device.
 """
 import numpy as np
 import openmm as mm
@@ -59,12 +59,12 @@ def main():
         dv = float(np.max(np.abs(v-reference[1])))
         results.append((name, dp, dv))
         print(f'FORCE_REFRESH {name:20s} dPos={dp:.16e} dVel={dv:.16e}', flush=True)
-    print('\nLoaded OpenMM/TgNH libraries:', flush=True)
-    with open('/proc/self/maps') as f:
-        paths = {line.split()[-1] for line in f if 'libOpenMM' in line or 'DrudeTGNH' in line or '_drudetgnhplugin' in line}
-    for p in sorted(paths):
-        print(p)
-    print('Diagnostic completed. Compare against control_repeat; this is not an automatic PASS.', flush=True)
+    for name, dp, dv in results:
+        assert dp <= 1e-10 and dv <= 1e-10, (
+            f"{name}: force/energy query changed the trajectory "
+            f"(dPos={dp}, dVel={dv})"
+        )
+    print("PASS: force group query invariance", flush=True)
 
 
 if __name__ == '__main__':

@@ -69,6 +69,8 @@ for step in range(10):
 
     pe = state.getPotentialEnergy()
     ke = state.getKineticEnergy()
+    assert np.isfinite(pe.value_in_unit(unit.kilojoule_per_mole))
+    assert np.isfinite(ke.value_in_unit(unit.kilojoule_per_mole))
 
     masses = np.array([
         system.getParticleMass(i).value_in_unit(unit.dalton)
@@ -85,6 +87,7 @@ for step in range(10):
 
     ke_reported = ke.value_in_unit(unit.kilojoule_per_mole)
     error = ke_reported - ke_direct
+    assert abs(error) <= 1e-10, f"Full-step KE mismatch: {error} kJ/mol"
 
     print(
         f"KE reported={ke_reported:.15e}, "
@@ -112,17 +115,4 @@ for step in range(10):
         flush=True
     )
 
-print("\nLoaded TGNH libraries:")
-
-with open("/proc/self/maps") as f:
-    paths = {
-        line.split()[-1]
-        for line in f
-        if "DrudeTGNH" in line
-        or "_drudetgnhplugin" in line
-    }
-
-for path in sorted(paths):
-    print(path)
-
-print("\nCUDA smoke test PASSED")
+print("PASS: full-step kinetic energy reporting")
