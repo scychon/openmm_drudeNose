@@ -253,6 +253,8 @@ void testForceEnergyConsistency() {
 
 int main() {
     try {
+        // Load the standard OpenMM platform kernels, including Drude kernels.
+        Platform::loadPluginsFromDirectory(Platform::getDefaultPluginsDirectory());
         registerDrudeTGNHReferenceKernelFactories();
         //testSinglePair();
         testWater();

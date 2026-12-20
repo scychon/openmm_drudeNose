@@ -253,6 +253,8 @@ void testForceEnergyConsistency() {
 
 int main(int argc, char* argv[]) {
     try {
+        // Load the standard OpenMM platform kernels, including Drude kernels.
+        Platform::loadPluginsFromDirectory(Platform::getDefaultPluginsDirectory());
         registerDrudeTGNHCudaKernelFactories();
         if (argc > 1)
             Platform::getPlatformByName("CUDA").setPropertyDefaultValue("Precision", string(argv[1]));
