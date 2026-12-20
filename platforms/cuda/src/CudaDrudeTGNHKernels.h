@@ -46,7 +46,7 @@ namespace OpenMM {
 class CudaIntegrateDrudeTGNHStepKernel : public IntegrateDrudeTGNHStepKernel {
 public:
     CudaIntegrateDrudeTGNHStepKernel(std::string name, const Platform& platform, CudaContext& cu) :
-            IntegrateDrudeTGNHStepKernel(name, platform), cu(cu), normalParticles(NULL), pairParticles(NULL), vscaleFactors(NULL), particleResId(NULL), particlesInResidues(NULL), residueMembers(NULL), comVelm(NULL), normVelm(NULL), kineticEnergies(NULL), reorderDirty(std::make_shared<bool>(true)) {
+            IntegrateDrudeTGNHStepKernel(name, platform), cu(cu), normalParticles(NULL), pairParticles(NULL), vscaleFactors(NULL), particleResId(NULL), particlesInResidues(NULL), residueMembers(NULL), comVelm(NULL), kineticEnergies(NULL), reorderDirty(std::make_shared<bool>(true)) {
     }
     ~CudaIntegrateDrudeTGNHStepKernel();
     /**
@@ -87,7 +87,6 @@ private:
     CudaArray* particlesInResidues;
     CudaArray* residueMembers;
     CudaArray* comVelm;
-    CudaArray* normVelm;
     CudaArray* kineticEnergyBuffer;
     CudaArray* kineticEnergies;
     std::vector<std::vector<double> > etaMass;
@@ -105,7 +104,7 @@ private:
     std::vector<double>    vscaleFactorsVec;
     std::shared_ptr<bool> reorderDirty;
     std::vector<int> residueMembersVec, lastAtomOrder;
-    CUfunction kernelVel, kernelPos, hardwallKernel, kernelKE, kernelKESum, kernelChain, kernelNormVel, kernelCOMVel;
+    CUfunction kernelVel, kernelPos, hardwallKernel, kernelKE, kernelKESum, kernelChain, kernelCOMVel;
 };
 
 } // namespace OpenMM

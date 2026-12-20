@@ -77,8 +77,6 @@ CudaIntegrateDrudeTGNHStepKernel::~CudaIntegrateDrudeTGNHStepKernel() {
         delete residueMembers;
     if (comVelm != NULL)
         delete comVelm;
-    if (normVelm != NULL)
-        delete normVelm;
     if (kineticEnergyBuffer != NULL)
         delete kineticEnergyBuffer;
     if (kineticEnergies != NULL)
@@ -151,6 +149,9 @@ void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const Dr
         double charge, polarizability, aniso12, aniso34;
         double m, m1;
         force.getParticleParameters(i, p, p1, p2, p3, p4, charge, polarizability, aniso12, aniso34);
+        // Velocity updates are performed in place, so pairs must not overlap.
+        if (!particles.count(p) || !particles.count(p1) || p == p1)
+            throw OpenMMException("TGNH requires disjoint Drude pairs");
         particles.erase(p);
         particles.erase(p1);
         integrator.getParticleTempGroup(p, tg);
@@ -180,14 +181,11 @@ void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const Dr
     kineticEnergies = CudaArray::create<double>(cu, numTempGroups+2, "kineticEnergies");
     vscaleFactors = CudaArray::create<double>(cu, max((int) vscaleFactorsVec.size(), 1), "drudeScaleFactors");
 
-    int numAtoms = cu.getNumAtoms();
     if (cu.getUseDoublePrecision() || cu.getUseMixedPrecision()) {
         comVelm = CudaArray::create<double4>(cu, max(numResidues, 1), "drudeComVelm");
-        normVelm = CudaArray::create<double4>(cu, max(numAtoms, 1), "drudeNormVelm");
     }
     else {
         comVelm = CudaArray::create<float4>(cu, max(numResidues, 1), "drudeComVelm");
-        normVelm = CudaArray::create<float4>(cu, max(numAtoms, 1), "drudeNormVelm");
     }
 
         
@@ -286,7 +284,6 @@ void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const Dr
     kernelKE = cu.getKernel(module, "computeNormalizedKineticEnergies");
     kernelKESum = cu.getKernel(module, "sumNormalizedKineticEnergies");
     kernelCOMVel = cu.getKernel(module, "calcCOMVelocities");
-    kernelNormVel = cu.getKernel(module, "normalizeVelocities");
     kernelChain = cu.getKernel(module, "integrateDrudeTGNHChain");
     kernelVel = cu.getKernel(module, "integrateDrudeTGNHVelocities");
     kernelPos = cu.getKernel(module, "integrateDrudeTGNHPositions");
@@ -406,8 +403,8 @@ void CudaIntegrateDrudeTGNHStepKernel::execute(ContextImpl& context, const Drude
 
     bool updatePosDelta = false;
     void *updatePosDeltaPtr = &updatePosDelta;
-    void* argsChain[] = {&cu.getVelm().getDevicePointer(), &normVelm->getDevicePointer(),
-            &normalParticles->getDevicePointer(), &pairParticles->getDevicePointer(), &particleTempGroup->getDevicePointer(), &vscaleFactors->getDevicePointer()};
+    void* argsChain[] = {&cu.getVelm().getDevicePointer(), &comVelm->getDevicePointer(),
+            &particleResId->getDevicePointer(), &normalParticles->getDevicePointer(), &pairParticles->getDevicePointer(), &particleTempGroup->getDevicePointer(), &vscaleFactors->getDevicePointer()};
     cu.executeKernel(kernelChain, argsChain, numAtoms);
 
     // Call the first half of velocity integration kernel. (both thermostat and actual velocity update)
@@ -534,18 +531,16 @@ std::vector<double> CudaIntegrateDrudeTGNHStepKernel::propagateNHChain(ContextIm
 
     cu.executeKernel(kernelCOMVel, argsCOMVel, numResidues);
 
-    void* argsNormVel[] = {&cu.getVelm().getDevicePointer(), &particleResId->getDevicePointer(),
-            &comVelm->getDevicePointer(), &normVelm->getDevicePointer()};
-
-    cu.executeKernel(kernelNormVel, argsNormVel, numAtoms);
-
+    // Calculate relative velocities in the KE and scaling kernels instead of
+    // writing and rereading a separate normalized velocity array.
     // Run kinetic energy calculations in the CUDA kernel
     // Only the launched threads initialize kinetic energy buffer entries.
     // Reduce that range, not the full capacity of the allocated buffer.
     int blockSize = CudaContext::ThreadBlockSize;
     int blocks = min(cu.getNumThreadBlocks(), (numAtoms+blockSize-1)/blockSize);
     int bufferSize = blocks*blockSize*(numTempGroups+2);
-    void* argsKE[] = {&comVelm->getDevicePointer(),&normVelm->getDevicePointer(), &particleTempGroup->getDevicePointer(),
+    void* argsKE[] = {&comVelm->getDevicePointer(), &cu.getVelm().getDevicePointer(),
+            &particleResId->getDevicePointer(), &particleTempGroup->getDevicePointer(),
             &normalParticles->getDevicePointer(), &pairParticles->getDevicePointer(), &kineticEnergyBuffer->getDevicePointer()};
     cu.executeKernel(kernelKE, argsKE, blocks*blockSize, blockSize);
 
@@ -563,6 +558,7 @@ std::vector<double> CudaIntegrateDrudeTGNHStepKernel::propagateNHChain(ContextIm
 
 //    vector<double4> comVelmVec(numResidues);
 //    comVelm->download(comVelmVec);
+//    // Historical diagnostic: requires the pre-fusion normalized velocity buffer.
 //    vector<double4> normVelmVec(numAtoms);
 //    normVelm->download(normVelmVec);
 //    for (int i = 0; i < numResidues; i++) {
