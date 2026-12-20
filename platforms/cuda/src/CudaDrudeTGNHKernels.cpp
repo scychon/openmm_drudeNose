@@ -540,10 +540,14 @@ std::vector<double> CudaIntegrateDrudeTGNHStepKernel::propagateNHChain(ContextIm
     cu.executeKernel(kernelNormVel, argsNormVel, numAtoms);
 
     // Run kinetic energy calculations in the CUDA kernel
-    int bufferSize = kineticEnergyBuffer->getSize();
+    // Only the launched threads initialize kinetic energy buffer entries.
+    // Reduce that range, not the full capacity of the allocated buffer.
+    int blockSize = CudaContext::ThreadBlockSize;
+    int blocks = min(cu.getNumThreadBlocks(), (numAtoms+blockSize-1)/blockSize);
+    int bufferSize = blocks*blockSize*(numTempGroups+2);
     void* argsKE[] = {&comVelm->getDevicePointer(),&normVelm->getDevicePointer(), &particleTempGroup->getDevicePointer(),
             &normalParticles->getDevicePointer(), &pairParticles->getDevicePointer(), &kineticEnergyBuffer->getDevicePointer()};
-    cu.executeKernel(kernelKE, argsKE, numAtoms);
+    cu.executeKernel(kernelKE, argsKE, blocks*blockSize, blockSize);
 
     void* argsKESum[] = {&kineticEnergyBuffer->getDevicePointer(), &kineticEnergies->getDevicePointer(),&bufferSize};
     cu.executeKernel(kernelKESum, argsKESum, cu.ThreadBlockSize, cu.ThreadBlockSize, cu.ThreadBlockSize* kineticEnergyBuffer->getElementSize());
