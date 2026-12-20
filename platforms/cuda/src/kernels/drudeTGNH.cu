@@ -246,8 +246,9 @@ extern "C" __global__ void sumNormalizedKineticEnergies(double* __restrict__ kin
  * Perform the velocity update of TGNH Chain integration.
  */
 
+// Scaling factors are uploaded as doubles, including in single precision.
 extern "C" __global__ void integrateDrudeTGNHChain(mixed4* __restrict__ velm, const mixed4* __restrict__ normVelm,
-        const int* __restrict__ normalParticles, const int2* __restrict__ pairParticles, const int* __restrict__ particleTempGroup, const mixed* __restrict__ vscaleFactors) {
+        const int* __restrict__ normalParticles, const int2* __restrict__ pairParticles, const int* __restrict__ particleTempGroup, const double* __restrict__ vscaleFactors) {
 
     mixed vscaleCOM = vscaleFactors[NUM_TEMP_GROUPS];
     mixed vscaleDrude = vscaleFactors[NUM_TEMP_GROUPS+1];

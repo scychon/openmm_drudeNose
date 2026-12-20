@@ -656,8 +656,10 @@ std::vector<double> CudaIntegrateDrudeTGNHStepKernel::propagateNHChain(ContextIm
 }
 
 double CudaIntegrateDrudeTGNHStepKernel::computeKineticEnergy(ContextImpl& context, const DrudeTGNHIntegrator& integrator, bool isKESumValid) {
-    if (! isKESumValid)
-        KESum = cu.getIntegrationUtilities().computeKineticEnergy(0);
+    // The cached thermostat kinetic energy precedes the final velocity scaling.
+    // Report the kinetic energy of the current full-step velocities instead.
+    cu.setAsCurrent();
+    KESum = cu.getIntegrationUtilities().computeKineticEnergy(0);
 
     return KESum;  
     //return cu.getIntegrationUtilities().computeKineticEnergy(0);
