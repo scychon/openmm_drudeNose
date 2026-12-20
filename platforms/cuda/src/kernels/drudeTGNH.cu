@@ -80,7 +80,8 @@ extern "C" __global__ void sumDrudeKineticEnergies(mixed* __restrict__ normalKE,
  */
 
 extern "C" __global__ void calcCOMVelocities(const mixed4* __restrict__ velm,
-        const int2* __restrict__ particlesInResidues, mixed4* __restrict__ comVelm, bool useCOMTempGroup) {
+        const int2* __restrict__ particlesInResidues, const int* __restrict__ residueMembers,
+        mixed4* __restrict__ comVelm, bool useCOMTempGroup) {
 
     // Get COM velocities
     for (int i = blockIdx.x*blockDim.x+threadIdx.x; i < NUM_RESIDUES; i += blockDim.x*gridDim.x) {
@@ -88,7 +89,7 @@ extern "C" __global__ void calcCOMVelocities(const mixed4* __restrict__ velm,
         if (useCOMTempGroup) {
         mixed comMass = 0.0;
         for (int j = 0; j < particlesInResidues[i].x; j++) {
-            int index = particlesInResidues[i].y + j;
+            int index = residueMembers[particlesInResidues[i].y + j];
             mixed4 velocity = velm[index];
             if (velocity.w != 0) {
                 mixed mass = RECIP(velocity.w);

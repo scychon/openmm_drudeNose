@@ -45,7 +45,7 @@ namespace OpenMM {
 class CudaIntegrateDrudeTGNHStepKernel : public IntegrateDrudeTGNHStepKernel {
 public:
     CudaIntegrateDrudeTGNHStepKernel(std::string name, const Platform& platform, CudaContext& cu) :
-            IntegrateDrudeTGNHStepKernel(name, platform), cu(cu), normalParticles(NULL), pairParticles(NULL), vscaleFactors(NULL), particleResId(NULL), particlesInResidues(NULL), comVelm(NULL), normVelm(NULL), kineticEnergies(NULL) {
+            IntegrateDrudeTGNHStepKernel(name, platform), cu(cu), normalParticles(NULL), pairParticles(NULL), vscaleFactors(NULL), particleResId(NULL), particlesInResidues(NULL), residueMembers(NULL), comVelm(NULL), normVelm(NULL), kineticEnergies(NULL) {
     }
     ~CudaIntegrateDrudeTGNHStepKernel();
     /**
@@ -83,6 +83,7 @@ private:
     CudaArray* particleResId;
     CudaArray* particleTempGroup;
     CudaArray* particlesInResidues;
+    CudaArray* residueMembers;
     CudaArray* comVelm;
     CudaArray* normVelm;
     CudaArray* kineticEnergyBuffer;

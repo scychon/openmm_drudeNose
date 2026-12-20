@@ -62,6 +62,8 @@ CudaIntegrateDrudeTGNHStepKernel::~CudaIntegrateDrudeTGNHStepKernel() {
         delete particleTempGroup;
     if (particlesInResidues != NULL)
         delete particlesInResidues;
+    if (residueMembers != NULL)
+        delete residueMembers;
     if (comVelm != NULL)
         delete comVelm;
     if (normVelm != NULL)
@@ -113,7 +115,7 @@ void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const Dr
     // Identify particle pairs and ordinary particles.
     
     set<int> particles;
-    int prevResId = -1;
+    vector<vector<int> > members(numResidues);
 
     for (int i = 0; i < system.getNumParticles(); i++) {
         int tg;
@@ -122,11 +124,7 @@ void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const Dr
         particleTempGroupVec.push_back(tg);
         int resid = integrator.getParticleResId(i);
         particleResIdVec.push_back(resid);
-        particlesInResiduesVec[resid].x += 1;
-        if (prevResId != resid) {
-            particlesInResiduesVec[resid].y = i;
-            prevResId = resid;
-        }
+        members[resid].push_back(i);
         double mass = system.getParticleMass(i);
         double resInvMass = integrator.getResInvMass(resid);
         if (mass != 0.0) {
@@ -152,12 +150,20 @@ void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const Dr
         tempGroupDof[tg] -= 3;
         drudeDof += 3;
     }
+    // Store explicit molecule membership: particle indices need not be consecutive.
+    // Each int2 holds the member count and offset into the flattened list.
+    vector<int> residueMembersVec;
+    for (int i = 0; i < numResidues; i++) {
+        particlesInResiduesVec[i] = make_int2((int) members[i].size(), (int) residueMembersVec.size());
+        residueMembersVec.insert(residueMembersVec.end(), members[i].begin(), members[i].end());
+    }
     normalParticleVec.insert(normalParticleVec.begin(), particles.begin(), particles.end());
     normalParticles = CudaArray::create<int>(cu, max((int) normalParticleVec.size(), 1), "drudeNormalParticles");
     pairParticles = CudaArray::create<int2>(cu, max((int) pairParticleVec.size(), 1), "drudePairParticles");
     particleResId = CudaArray::create<int>(cu, max((int) particleResIdVec.size(), 1), "drudeParticleResId");
     particleTempGroup = CudaArray::create<int>(cu, max((int) particleTempGroupVec.size(), 1), "drudeParticleTempGroups");
     particlesInResidues = CudaArray::create<int2>(cu, max((int) particlesInResiduesVec.size(), 1), "drudeParticlesInResidues");
+    residueMembers = CudaArray::create<int>(cu, max((int) residueMembersVec.size(), 1), "drudeResidueMembers");
     kineticEnergyBuffer = CudaArray::create<double>(cu, cu.getNumThreadBlocks()*CudaContext::ThreadBlockSize*(numTempGroups+2), "drudeKineticEnergyBuffer");
     cout << "numTrheadBlocks : " << cu.getNumThreadBlocks() << " ThreadBlockSize : " << CudaContext::ThreadBlockSize;
     cout << "Multiplied to : " << cu.getNumThreadBlocks()*CudaContext::ThreadBlockSize*(numTempGroups+2) << "numthreads \n";
@@ -185,6 +191,8 @@ void CudaIntegrateDrudeTGNHStepKernel::initialize(const System& system, const Dr
         particleTempGroup->upload(particleTempGroupVec);
     if (particlesInResiduesVec.size() > 0)
         particlesInResidues->upload(particlesInResiduesVec);
+    if (residueMembersVec.size() > 0)
+        residueMembers->upload(residueMembersVec);
 
     // reduce real d.o.f by number of constraints, and 3 if CMMotion remove is true
     for (int i = 0; i < system.getNumConstraints(); i++) {
@@ -473,7 +481,8 @@ std::vector<double> CudaIntegrateDrudeTGNHStepKernel::propagateNHChain(ContextIm
     bool useCOMGroup = integrator.getUseCOMTempGroup();
     void *useCOMTempGroupPtr = &useCOMGroup;
     void* argsCOMVel[] = {&cu.getVelm().getDevicePointer(),
-            &particlesInResidues->getDevicePointer(), &comVelm->getDevicePointer(),useCOMTempGroupPtr};
+            &particlesInResidues->getDevicePointer(), &residueMembers->getDevicePointer(),
+            &comVelm->getDevicePointer(),useCOMTempGroupPtr};
 
     cu.executeKernel(kernelCOMVel, argsCOMVel, numResidues);
 
